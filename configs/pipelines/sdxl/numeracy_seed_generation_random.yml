@@ -1,0 +1,76 @@
+# ============================================================================ #
+# Numeracy Seed Generation — SDXL (Per-Prompt Random Seeds)
+# ============================================================================ #
+# Generates images for every (prompt, seed) pair from the numeracy CSV dataset.
+# Prompts follow the Comp90 format: "{count_word} {plural_object}, {background}"
+# Each prompt randomly selects seed_count seeds from [seed_start, seed_end].
+# Stores final images and initial latents (x_T) for downstream analysis.
+# ============================================================================ #
+
+method_name: numeracy_seed_generation
+experiment_name: "SDXL_numeracy_seeds_random"
+
+# ---------------------------------------------------------------------------- #
+# Data
+# ---------------------------------------------------------------------------- #
+data:
+    # Path to the numeracy prompts CSV (must have a 'prompt' column)
+    csv_file: /mntdatalora/src/Spatial-Aware-Noise/data/numeracy/numeracy_prompts_train.csv
+
+    # Prompt range (0-indexed, inclusive start, exclusive end, -1 = all)
+    prompt_start: 0
+    prompt_end: -1          # -1 means process all prompts in the CSV
+
+    # Negative prompt applied to every generation
+    negative_prompt: "blurry, low quality, deformed, disfigured, poorly drawn, ugly, watermark, mosaic"
+
+# ---------------------------------------------------------------------------- #
+# Seeds
+# ---------------------------------------------------------------------------- #
+seeds:
+    # Seed selection type:
+    #   "sequential"        — use all seeds from seed_start to seed_end for every prompt
+    #   "per_prompt_random" — each prompt randomly picks seed_count seeds from [seed_start, seed_end]
+    #                         (each prompt gets its own unique random selection, reproducible via prompt_id)
+    type: per_prompt_random
+
+    seed_start: 50
+    seed_end: 2048          # inclusive — pool of seeds to randomly select from
+
+    # Number of seeds to randomly select per prompt (only used when type is "per_prompt_random")
+    seed_count: 50          # each prompt picks 50 random seeds from [50, 2048]
+
+# ---------------------------------------------------------------------------- #
+# Pipeline
+# ---------------------------------------------------------------------------- #
+pipeline:
+    pipeline_name: sdxl
+    model_id: stabilityai/stable-diffusion-xl-base-1.0
+    torch_dtype: float16
+    scheduler_name: EulerDiscrete
+    num_inference_steps: 50
+    guidance_method: "CFG"
+    guidance_params:
+        guidance_scale: 7.5
+    height: 256
+    width: 256
+
+# ---------------------------------------------------------------------------- #
+# Checkpoints / Storage
+# ---------------------------------------------------------------------------- #
+checkpoints:
+    # Model weights are downloaded / loaded from here
+    cache_dir: /mntdatalora/src/Spatial-Aware-Noise/cache_weights
+
+    # Root output directory — images & latents go under here
+    output_dir: /mntdatalora/src/Spatial-Aware-Noise/outputs/numeracy_seed_generation_random
+
+    # Logging directory
+    logs_dir: /mntdatalora/src/Spatial-Aware-Noise/logs
+
+    # What to save
+    flag_save_images: true
+    flag_save_latents: true
+
+    # Skip generation if the image already exists (resume-friendly)
+    skip_existing: true

@@ -1,0 +1,62 @@
+# ============================================================================ #
+# Baseline Test — Seeds OUTSIDE [0, 50]
+# ============================================================================ #
+# For each of 640 test prompts, pick 1 random seed from [51, 5000].
+# This tests seeds outside the "reliable seeds" range.
+# ============================================================================ #
+
+method_name: baseline_test
+experiment_name: "baseline_test_seeds_outside_0_50"
+
+# ---------------------------------------------------------------------------- #
+# Data
+# ---------------------------------------------------------------------------- #
+data:
+    # Path to the official 640 spatial test prompts
+    csv_file: /mntdatalora/src/Spatial-Aware-Noise/data/spatial/spatial_prompts_test_official.csv
+
+    # Prompt range (0-indexed, inclusive start, exclusive end, -1 = all)
+    prompt_start: 0
+    prompt_end: -1          # process all 640 prompts
+
+    # Negative prompt applied to every generation
+    negative_prompt: "blurry, low quality, deformed, disfigured, poorly drawn, ugly, watermark, mosaic"
+
+# ---------------------------------------------------------------------------- #
+# Seeds
+# ---------------------------------------------------------------------------- #
+seeds:
+    type: per_prompt_random
+
+    seed_start: 51
+    seed_end: 5000          # pool is [51, 5000] — outside [0, 50]
+
+    # 1 random seed per prompt (baseline evaluation)
+    seed_count: 1
+
+# ---------------------------------------------------------------------------- #
+# Pipeline
+# ---------------------------------------------------------------------------- #
+pipeline:
+    pipeline_name: sdxl
+    model_id: stabilityai/stable-diffusion-xl-base-1.0
+    torch_dtype: float16
+    scheduler_name: EulerDiscrete
+    num_inference_steps: 50
+    guidance_method: "CFG"
+    guidance_params:
+        guidance_scale: 7.5
+    height: 1024
+    width: 1024
+
+# ---------------------------------------------------------------------------- #
+# Checkpoints / Storage
+# ---------------------------------------------------------------------------- #
+checkpoints:
+    cache_dir: /mntdatalora/src/Spatial-Aware-Noise/cache_weights
+    output_dir: /mntdatalora/src/Spatial-Aware-Noise/outputs/baseline_test_seeds_outside_0_50
+    logs_dir: /mntdatalora/src/Spatial-Aware-Noise/logs
+
+    flag_save_images: true
+    flag_save_latents: true
+    skip_existing: true

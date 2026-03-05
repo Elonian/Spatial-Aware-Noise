@@ -1,0 +1,67 @@
+# ============================================================================ #
+# Baseline Test — Seeds OUTSIDE [50, 2048]
+# ============================================================================ #
+# For each of 640 test prompts, pick 1 random seed from [0, 5000] EXCLUDING [50, 2048].
+# Effective pool: [0, 49] ∪ [2049, 5000]
+# This tests seeds outside the training range.
+# ============================================================================ #
+
+method_name: baseline_test
+experiment_name: "baseline_test_seeds_outside_50_2048"
+
+# ---------------------------------------------------------------------------- #
+# Data
+# ---------------------------------------------------------------------------- #
+data:
+    # Path to the official 640 spatial test prompts
+    csv_file: /mntdatalora/src/Spatial-Aware-Noise/data/spatial/spatial_prompts_test_official.csv
+
+    # Prompt range (0-indexed, inclusive start, exclusive end, -1 = all)
+    prompt_start: 0
+    prompt_end: -1          # process all 640 prompts
+
+    # Negative prompt applied to every generation
+    negative_prompt: "blurry, low quality, deformed, disfigured, poorly drawn, ugly, watermark, mosaic"
+
+# ---------------------------------------------------------------------------- #
+# Seeds
+# ---------------------------------------------------------------------------- #
+seeds:
+    type: per_prompt_random
+
+    seed_start: 0
+    seed_end: 5000          # full range [0, 5000]
+
+    # Exclude seeds in [50, 2048] — only use [0, 49] ∪ [2049, 5000]
+    exclude_start: 50
+    exclude_end: 2048
+
+    # 1 random seed per prompt (baseline evaluation)
+    seed_count: 1
+
+# ---------------------------------------------------------------------------- #
+# Pipeline
+# ---------------------------------------------------------------------------- #
+pipeline:
+    pipeline_name: sdxl
+    model_id: stabilityai/stable-diffusion-xl-base-1.0
+    torch_dtype: float16
+    scheduler_name: EulerDiscrete
+    num_inference_steps: 50
+    guidance_method: "CFG"
+    guidance_params:
+        guidance_scale: 7.5
+    height: 1024
+    width: 1024
+
+# ---------------------------------------------------------------------------- #
+# Checkpoints / Storage
+# ---------------------------------------------------------------------------- #
+checkpoints:
+    cache_dir: /mntdatalora/src/Spatial-Aware-Noise/cache_weights
+    output_dir: /mntdatalora/src/Spatial-Aware-Noise/outputs/baseline_test_seeds_outside_50_2048
+    logs_dir: /mntdatalora/src/Spatial-Aware-Noise/logs
+
+    flag_save_images: true
+    flag_save_latents: true
+    skip_existing: true

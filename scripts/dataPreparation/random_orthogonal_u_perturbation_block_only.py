@@ -1,0 +1,711 @@
+#!/usr/bin/env python3
+"""
+Random Orthogonal U+V Perturbation Block-Only — WITHOUT Random P
+=================================================================
+
+This is a variant of random_orthogonal_u_perturbation.py with ONE key change:
+    - The random orthogonal matrix P is REMOVED.
+    - Instead of    Q = P @ Q_block(θ) @ P^T   (randomized rotation axes),
+      we use        Q = Q_block(θ)              (canonical block rotation).
+
+Original (with P):
+    - P randomizes WHICH directions are rotated  → different P seeds = different axes
+    - Same similarity, but infinite variety of rotation "directions"
+    - X' = Q @ X @ Q^T where Q = P @ Q_block @ P^T
+
+Block-Only (this file):
+    - Rotation is DETERMINISTIC given the target_similarity
+    - Only the MAGNITUDE (θ) varies; the rotation AXES are fixed canonical pairs
+    - X' = Q_block @ X @ Q_block^T
+    - Given the same target_sim, the Q_block is always the SAME matrix
+    - Variety comes ONLY from different target_similarity values
+
+Other than removing P, this script is IDENTICAL to random_orthogonal_u_perturbation.py:
+    - Same similarity range: [0.85, 0.95]
+    - Sigma EXACTLY preserved (unchanged)
+    - Same dataset generation pipeline (eval CSV → NPZ)
+
+Mathematical formulation:
+    X  = U  @ diag(S) @ Vh          (SVD of original noise)
+    X' = Q_block @ X @ Q_block^T    (canonical block rotation, NO P)
+       = (Q_block @ U) @ diag(S) @ (Q_block @ V)^T
+
+Properties:
+    - S is IDENTICAL (singular values unchanged)
+    - U' = Q_block @ U  with U-similarity ≈ target_similarity ∈ [0.85, 0.95]
+    - V' = Q_block @ V  with V-similarity ≈ target_similarity (SAME Q_block)
+    - X' is exactly Gaussian N(0,1)
+    - Rotation axes are DETERMINISTIC canonical pairs: (0,1), (2,3), (4,5), ...
+
+Usage:
+    python random_orthogonal_u_perturbation_block_only.py --mode demo
+
+    python random_orthogonal_u_perturbation_block_only.py --mode generate_dataset \
+        --eval_csv /path/to/eval.csv \
+        --latent_dir /path/to/latents \
+        --output_dir /path/to/output \
+        --num_perturbations 5
+
+Author: Spatial-Aware-Noise Project
+Date: 2026
+"""
+
+import os
+import sys
+import re
+import csv
+import json
+import argparse
+import math
+import multiprocessing as mp
+from pathlib import Path
+from typing import Tuple, Optional, List, Dict
+from collections import defaultdict
+
+import numpy as np
+import torch
+import einops
+from tqdm import tqdm
+
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
+sys.path.insert(0, REPO_ROOT)
+
+
+# ============================================================================ #
+# Core Reshape Functions (following Golden Noise paper)
+# ============================================================================ #
+
+def latent_to_svd_matrix(latent: torch.Tensor) -> torch.Tensor:
+    """[B, 4, H, W] → [B, 2H, 2W]"""
+    if latent.dim() == 3:
+        latent = latent.unsqueeze(0)
+    matrix = einops.rearrange(latent, "b (a c) h w -> b (a h) (c w)", a=2, c=2)
+    return matrix.squeeze(0) if matrix.shape[0] == 1 else matrix
+
+
+def svd_matrix_to_latent(matrix: torch.Tensor, h: int, w: int) -> torch.Tensor:
+    """[B, 2H, 2W] → [B, 4, H, W]"""
+    if matrix.dim() == 2:
+        matrix = matrix.unsqueeze(0)
+    latent = einops.rearrange(matrix, "b (a h) (c w) -> b (a c) h w", a=2, c=2, h=h, w=w)
+    return latent.squeeze(0) if latent.shape[0] == 1 else latent
+
+
+# ============================================================================ #
+# Orthogonal Matrix Generation — Block-Only (NO P)
+# ============================================================================ #
+
+def make_block_rotation_matrix(
+    n: int,
+    theta: float,
+    device: torch.device = None,
+    dtype: torch.dtype = None,
+) -> torch.Tensor:
+    """
+    Create a block-diagonal rotation matrix with 2x2 rotation blocks.
+
+    Each 2x2 block rotates by angle theta:
+        [[cos(theta), -sin(theta)],
+         [sin(theta),  cos(theta)]]
+
+    similarity(U, Q_block @ U) = cos(theta)
+
+    In this block-only variant, Q_block IS the final rotation matrix
+    (no conjugation by random P).
+    """
+    assert n % 2 == 0, f"Matrix size must be even, got {n}"
+    Q = torch.eye(n, device=device, dtype=dtype)
+    c = torch.cos(torch.tensor(theta, device=device, dtype=dtype))
+    s = torch.sin(torch.tensor(theta, device=device, dtype=dtype))
+    block = torch.tensor([[c, -s], [s, c]], device=device, dtype=dtype)
+    for i in range(0, n, 2):
+        Q[i:i+2, i:i+2] = block
+    return Q
+
+
+# ============================================================================ #
+# U-Similarity Measurement
+# ============================================================================ #
+
+def compute_u_similarity(
+    U1: torch.Tensor,
+    U2: torch.Tensor,
+    k: int = None,
+) -> float:
+    """Column-aligned cosine similarity between two U matrices."""
+    if k is None:
+        k = min(U1.shape[1], U2.shape[1])
+    U1 = U1[:, :k].clone()
+    U2 = U2[:, :k].clone()
+    dot_products = torch.sum(U1 * U2, dim=0)
+    signs = torch.sign(dot_products)
+    signs[signs == 0] = 1
+    U2_aligned = U2 * signs
+    cosines = torch.sum(U1 * U2_aligned, dim=0)
+    return torch.mean(torch.abs(cosines)).item()
+
+
+# ============================================================================ #
+# Core Perturbation: Block-Only Orthogonal on U AND V (Σ unchanged, NO P)
+# ============================================================================ #
+
+def perturb_controlled_orthogonal_u_block_only(
+    X: torch.Tensor,
+    seed: int = None,
+    sim_low: float = 0.85,
+    sim_high: float = 0.95,
+) -> Tuple[torch.Tensor, dict]:
+    """
+    Perturb Gaussian matrix with CONTROLLED orthogonal rotations to
+    BOTH U and V — Block-Only (NO random P).
+
+    Procedure:
+        1. Sample target_similarity ~ Uniform(sim_low, sim_high)
+        2. Build Q = Q_block(arccos(target_sim))  [NO P conjugation]
+        3. X' = Q @ X @ Q^T
+
+    Difference from original:
+    - Original: Q = P @ Q_block @ P^T  (random rotation axes via P)
+    - This:     Q = Q_block             (canonical rotation axes: 0-1, 2-3, ...)
+    - Given same target_sim, the rotation is DETERMINISTIC
+    - Variety comes only from different target_similarity values
+
+    Properties:
+        - S EXACTLY preserved
+        - U similarity CONTROLLED: ~Uniform(sim_low, sim_high)
+        - V similarity SAME target as U (same Q_block on both sides)
+        - X' is exactly Gaussian N(0, 1)
+        - Rotation axes: deterministic canonical 2x2 pairs
+    """
+    import random as pyrandom
+    m, n = X.shape
+    assert m == n, f"M ({m}) must equal N ({n}) to use same Q for U and V"
+
+    # ── Sample target similarity ──
+    rng = pyrandom.Random(seed)
+    target_similarity = round(rng.uniform(sim_low, sim_high), 6)
+
+    # ── Build Q = Q_block(θ)  [NO P conjugation] ──
+    theta = math.acos(max(min(target_similarity, 1.0), 0.0))
+    Q = make_block_rotation_matrix(n, theta, device=X.device, dtype=X.dtype)
+    # NOTE: No P matrix — Q IS the deterministic block rotation
+
+    # Apply: X' = Q @ X @ Q^T
+    X_perturbed = Q @ X @ Q.T
+
+    # ── Verification ──
+    U_orig, S_orig, Vh_orig = torch.linalg.svd(X, full_matrices=False)
+    U_pert, S_pert, Vh_pert = torch.linalg.svd(X_perturbed, full_matrices=False)
+
+    u_sim = compute_u_similarity(U_orig, U_pert)
+    v_sim = compute_u_similarity(Vh_orig.T, Vh_pert.T)
+    sigma_diff = torch.norm(S_orig - S_pert).item() / (torch.norm(S_orig).item() + 1e-12)
+
+    info = {
+        "method": "controlled_orthogonal_u_and_v_block_only",
+        "u_similarity": u_sim,
+        "v_similarity": v_sim,
+        "target_similarity": target_similarity,
+        "sigma_relative_change": sigma_diff,
+        "sigma_max_abs_diff": (S_orig - S_pert).abs().max().item(),
+        "frobenius_ratio": torch.norm(X_perturbed).item() / (torch.norm(X).item() + 1e-12),
+        "original_mean": X.mean().item(),
+        "original_std": X.std().item(),
+        "perturbed_mean": X_perturbed.mean().item(),
+        "perturbed_std": X_perturbed.std().item(),
+        "q_seed": seed,
+    }
+
+    return X_perturbed, info
+
+
+def perturb_latent_controlled_orthogonal_u_block_only(
+    latent: torch.Tensor,
+    seed: int = None,
+    sim_low: float = 0.85,
+    sim_high: float = 0.95,
+) -> Tuple[torch.Tensor, dict]:
+    """
+    Full pipeline: latent → reshape → block-only orthogonal perturbation → reshape back.
+    """
+    squeeze = False
+    if latent.dim() == 3:
+        latent = latent.unsqueeze(0)
+        squeeze = True
+
+    _, _, h, w = latent.shape
+
+    X = latent_to_svd_matrix(latent)
+    X_pert, info = perturb_controlled_orthogonal_u_block_only(
+        X, seed=seed, sim_low=sim_low, sim_high=sim_high
+    )
+    latent_pert = svd_matrix_to_latent(X_pert, h, w)
+
+    if squeeze:
+        latent_pert = latent_pert.squeeze(0)
+
+    return latent_pert, info
+
+
+# ============================================================================ #
+# Filename helpers
+# ============================================================================ #
+
+def _sanitize_prompt(prompt: str, max_len: int = 60) -> str:
+    slug = prompt.lower().strip()
+    slug = re.sub(r"[^a-z0-9]+", "_", slug)
+    slug = slug.strip("_")
+    return slug[:max_len].rstrip("_")
+
+
+def build_latent_filename(prompt: str, prompt_id: int, seed: int) -> str:
+    slug = _sanitize_prompt(prompt, max_len=60)
+    return f"{slug}_{prompt_id}_{seed}"
+
+
+# ============================================================================ #
+# Find good (prompt, seed) pairs from eval CSV
+# ============================================================================ #
+
+def find_all_good_seeds(
+    eval_csv: str,
+    min_score: float = 1.0,
+) -> List[Dict]:
+    """Every (prompt_id, seed) with average score >= min_score."""
+    seed_scores: Dict[Tuple[int, int], List[int]] = defaultdict(list)
+    prompt_texts: Dict[int, str] = {}
+
+    with open(eval_csv, "r") as f:
+        reader = csv.DictReader(f)
+        fieldnames = reader.fieldnames or []
+        if "binary_score" in fieldnames:
+            score_col = "binary_score"
+            csv_type = "spatial"
+        elif "is_correct" in fieldnames:
+            score_col = "is_correct"
+            csv_type = "numeracy"
+        else:
+            raise KeyError(
+                f"Cannot detect eval CSV type. Expected 'binary_score' (spatial) "
+                f"or 'is_correct' (numeracy). Found columns: {fieldnames}"
+            )
+        print(f"  Detected CSV type: {csv_type} (score column: '{score_col}')")
+
+        for row in reader:
+            if row.get("prompt_id") is None or row.get("seed") is None:
+                continue
+            pid = int(row["prompt_id"])
+            seed = int(row["seed"])
+            raw = row[score_col]
+            score = int(float(raw)) if raw not in ("", "None", "nan") else 0
+            seed_scores[(pid, seed)].append(score)
+            prompt_texts[pid] = row["prompt"]
+
+    good: List[Dict] = []
+    for (pid, seed), scores in seed_scores.items():
+        avg = sum(scores) / len(scores) if scores else 0.0
+        if avg >= min_score:
+            good.append({
+                "prompt_id": pid, "seed": seed, "score": avg,
+                "prompt": prompt_texts[pid], "num_relations": len(scores),
+            })
+
+    good.sort(key=lambda x: (x["prompt_id"], x["seed"]))
+    return good
+
+
+# ============================================================================ #
+# Worker for parallel NPZ generation — Block-Only (NO P)
+# ============================================================================ #
+
+def _process_one_target_block_only(args_tuple):
+    """
+    Worker: load one target .pt, generate N perturbations using
+    block-only orthogonal (no P, sigma unchanged), save as NPZ.
+    Resume-safe: existing NPZ files are skipped.
+    """
+    pid, target_seed, latent_path, npz_dir_, num_pert, base_seed, start_idx = args_tuple
+
+    try:
+        needed = []
+        skipped = 0
+        for pert_idx in range(num_pert):
+            gidx = start_idx + pert_idx
+            if os.path.isfile(os.path.join(npz_dir_, f"{gidx}.npz")):
+                skipped += 1
+            else:
+                needed.append((pert_idx, gidx))
+
+        if not needed:
+            return ([start_idx + i for i in range(num_pert)], skipped, None)
+
+        target_latent = torch.load(latent_path, map_location="cpu", weights_only=True)
+        if target_latent.dim() == 3:
+            target_latent = target_latent.unsqueeze(0)
+
+        target_f32 = target_latent.float()
+        _, _, h, w = target_f32.shape
+
+        X_target = latent_to_svd_matrix(target_f32)
+        target_np = target_latent.squeeze(0).half().numpy()
+
+        saved_indices = []
+        for pert_idx, gidx in needed:
+            master_seed = base_seed + pid * 100_000 + target_seed * 1_000 + pert_idx
+
+            # ── Block-only orthogonal (NO P) ──
+            import random as pyrandom
+            rng = pyrandom.Random(master_seed)
+            target_sim = round(rng.uniform(0.85, 0.95), 6)
+
+            n_dim = X_target.shape[0]
+            theta = math.acos(max(min(target_sim, 1.0), 0.0))
+            Q = make_block_rotation_matrix(
+                n_dim, theta,
+                device=X_target.device,
+                dtype=X_target.dtype,
+            )
+            # NOTE: Q IS Q_block directly — NO P conjugation
+            X_pert = Q @ X_target @ Q.T
+
+            perturbed_latent = svd_matrix_to_latent(X_pert, h, w)
+            arr_0 = perturbed_latent.squeeze(0).half().numpy()
+            arr_1 = target_np
+            arr_2 = np.array(gidx)
+
+            np.savez(os.path.join(npz_dir_, f"{gidx}.npz"), arr_0, arr_1, arr_2)
+            saved_indices.append(gidx)
+
+        existing_indices = [start_idx + i for i in range(num_pert)
+                           if (i, start_idx + i) not in set(needed)]
+        return (saved_indices + existing_indices, skipped, None)
+
+    except Exception as exc:
+        return ([], 0, f"[ERR] pid={pid} seed={target_seed}: {exc}")
+
+
+# ============================================================================ #
+# Dataset Generation Pipeline
+# ============================================================================ #
+
+def generate_npnet_dataset_block_only(
+    eval_csv: str,
+    latents_dir: str,
+    prompts_csv: str,
+    output_dir: str,
+    num_perturbations: int = 5,
+    min_score: float = 1.0,
+    seed: int = 42,
+    num_workers: int = 8,
+) -> None:
+    """
+    eval CSV → find good seeds → perturb with block-only orthogonal (NO P)
+    → save NPZ + JSONL.
+
+    Sigma (singular values) is EXACTLY preserved.
+    Rotation axes are DETERMINISTIC canonical pairs (no P randomization).
+    """
+    os.makedirs(output_dir, exist_ok=True)
+
+    print(f"Finding good (prompt, seed) pairs from: {eval_csv}")
+    print(f"Min score threshold: {min_score}")
+    print(f"Perturbation: Block-Only Orthogonal U+V (NO random P, sigma UNCHANGED)")
+
+    good_pairs = find_all_good_seeds(eval_csv, min_score=min_score)
+    unique_pids = sorted(set(g["prompt_id"] for g in good_pairs))
+    print(f"Found {len(good_pairs)} good pairs across {len(unique_pids)} prompts")
+
+    if not good_pairs:
+        print("No good pairs found! Try lowering --min_score.")
+        return
+
+    print(f"Indexing latents from: {latents_dir}")
+    latent_index: Dict[str, str] = {}
+    latent_sizes: Dict[str, int] = {}
+    for entry in os.scandir(latents_dir):
+        if entry.is_file() and entry.name.endswith(".pt"):
+            latent_index[entry.name] = entry.path
+            latent_sizes[entry.name] = entry.stat().st_size
+    print(f"Indexed {len(latent_index)} .pt files")
+
+    npz_dir = os.path.join(output_dir, "data")
+    os.makedirs(npz_dir, exist_ok=True)
+    jsonl_path = os.path.join(output_dir, "prompt_index_mapping.jsonl")
+
+    work_items = []
+    missing = 0
+    empty = 0
+    gidx = 0
+    index_to_caption: Dict[int, str] = {}
+
+    for g in good_pairs:
+        pid = g["prompt_id"]
+        tseed = g["seed"]
+        prompt = g["prompt"]
+        fname = f"{build_latent_filename(prompt, pid, tseed)}.pt"
+
+        if fname not in latent_index:
+            missing += 1
+            continue
+        if latent_sizes[fname] == 0:
+            empty += 1
+            continue
+
+        for i in range(num_perturbations):
+            index_to_caption[gidx + i] = prompt
+        work_items.append((pid, tseed, latent_index[fname], prompt, gidx))
+        gidx += num_perturbations
+
+    total_indices = gidx
+    print(f"Work items: {len(work_items)}  (missing={missing}, empty={empty})")
+    print(f"Total NPZ indices: {total_indices}")
+
+    existing_npzs = sum(1 for e in os.scandir(npz_dir)
+                        if e.is_file() and e.name.endswith(".npz")) \
+                    if os.path.isdir(npz_dir) else 0
+    if existing_npzs:
+        print(f"[RESUME] {existing_npzs:,} existing NPZ files — will skip them")
+
+    pool_args = [
+        (pid, tseed, lpath, npz_dir, num_perturbations, seed, sidx)
+        for pid, tseed, lpath, _prompt, sidx in work_items
+    ]
+
+    total_pairs = 0
+    total_targets = 0
+    load_errors = 0
+    total_skipped = 0
+
+    eff_workers = min(num_workers, len(pool_args))
+    print(f"Generating with {eff_workers} workers  "
+          f"(perturbation = block-only ortho-U+V, NO P, sigma UNCHANGED) ...")
+
+    if eff_workers <= 1:
+        for args_t in tqdm(pool_args, desc="Gen NPZ (block-only ortho-U)"):
+            idxs, sk, err = _process_one_target_block_only(args_t)
+            if err:
+                tqdm.write(err)
+                load_errors += 1
+            else:
+                total_targets += 1
+                total_pairs += len(idxs)
+                total_skipped += sk
+    else:
+        with mp.Pool(processes=eff_workers) as pool:
+            for idxs, sk, err in tqdm(
+                pool.imap_unordered(_process_one_target_block_only, pool_args, chunksize=64),
+                total=len(pool_args),
+                desc=f"Gen NPZ (block-only ortho-U, {eff_workers}w)",
+            ):
+                if err:
+                    tqdm.write(err)
+                    load_errors += 1
+                else:
+                    total_targets += 1
+                    total_pairs += len(idxs)
+                    total_skipped += sk
+
+    if total_skipped:
+        print(f"[RESUME] Skipped {total_skipped:,} already-existing NPZs")
+
+    # Write JSONL
+    with open(jsonl_path, "w") as f:
+        for idx in range(total_indices):
+            if idx in index_to_caption:
+                f.write(json.dumps({"index": idx,
+                                    "caption": index_to_caption[idx]}) + "\n")
+    print(f"JSONL saved: {jsonl_path}  ({total_indices} entries)")
+
+    # Summary
+    summary = {
+        "perturbation_method": "controlled_orthogonal_u_and_v_block_only",
+        "sigma_changed": False,
+        "u_similarity_range": [0.85, 0.95],
+        "v_similarity_range": [0.85, 0.95],
+        "description": "Block-only orthogonal U+V perturbation WITHOUT random P. "
+                       "Q = Q_block(theta) directly (canonical rotation axes). "
+                       "X' = Q_block @ X @ Q_block^T. "
+                       "Sigma EXACTLY preserved. "
+                       "U and V similarity randomly sampled from [0.85, 0.95]. "
+                       "No P randomization — rotation axes are deterministic.",
+        "eval_csv": eval_csv,
+        "latents_dir": latents_dir,
+        "prompts_csv": prompts_csv,
+        "output_dir": output_dir,
+        "num_perturbations": num_perturbations,
+        "min_score": min_score,
+        "seed": seed,
+        "total_good_pairs": len(good_pairs),
+        "unique_prompts": len(unique_pids),
+        "targets_loaded": total_targets,
+        "missing_latents": missing,
+        "empty_latents": empty + load_errors,
+        "total_npz_pairs": total_pairs,
+        "npz_dir": npz_dir,
+        "jsonl_path": jsonl_path,
+    }
+    summary_path = os.path.join(output_dir, "generation_summary.json")
+    with open(summary_path, "w") as f:
+        json.dump(summary, f, indent=2)
+
+    print(f"\n{'='*60}")
+    print(f"NPNet Dataset Generation Complete (Block-Only)")
+    print(f"  Method: block-only orthogonal U+V (NO P, sigma UNCHANGED)")
+    print(f"  U-similarity: random from [0.85, 0.95]")
+    print(f"  V-similarity: SAME target as U")
+    print(f"  Rotation axes: DETERMINISTIC canonical pairs")
+    print(f"{'='*60}")
+    print(f"Good (prompt, seed) pairs: {len(good_pairs)}")
+    print(f"Unique prompts:            {len(unique_pids)}")
+    print(f"Targets loaded:            {total_targets}")
+    print(f"Missing latents:           {missing}")
+    print(f"Empty/corrupt:             {empty + load_errors}")
+    print(f"Perturbations/target:      {num_perturbations}")
+    print(f"Total NPZ pairs:           {total_pairs}")
+    if total_skipped:
+        print(f"Skipped (resume):          {total_skipped}")
+        print(f"Newly generated:           {total_pairs - total_skipped}")
+    print(f"NPZ dir:                   {npz_dir}")
+    print(f"JSONL:                     {jsonl_path}")
+    print(f"{'='*60}")
+    print(f"\nTo train NPNet:")
+    print(f"  --data-dir  {npz_dir}")
+    print(f"  --prompt-path  {jsonl_path}")
+    print(f"  --pick True")
+
+
+# ============================================================================ #
+# Demo / Verification
+# ============================================================================ #
+
+def demo_block_only():
+    """
+    Demonstrate block-only orthogonal perturbation: sigma preserved,
+    U/V similarity in [0.85, 0.95], NO random P.
+    """
+    print("=" * 70)
+    print("DEMO: Block-Only Orthogonal U+V Perturbation (NO Random P)")
+    print("  Q = Q_block(θ)  (canonical rotation axes)")
+    print("  U-similarity ~ Uniform(0.85, 0.95),  V-similarity = SAME")
+    print("  Sigma IDENTICAL,  NO P randomization")
+    print("=" * 70)
+
+    torch.manual_seed(42)
+    latent = torch.randn(1, 4, 128, 128)
+    print(f"\nOriginal latent:  shape={list(latent.shape)}")
+    print(f"  mean={latent.mean():.6f}  std={latent.std():.6f}")
+
+    X = latent_to_svd_matrix(latent)
+    U_orig, S_orig, Vh_orig = torch.linalg.svd(X, full_matrices=False)
+    print(f"\nSVD matrix shape: {list(X.shape)}")
+    print(f"  S[:5] = {[round(v, 2) for v in S_orig[:5].tolist()]}")
+
+    print(f"\n" + "-"*80)
+    print(f"Running 5 perturbations with different seeds:")
+    print(f"  (similarity randomly sampled from [0.85, 0.95] per seed)\n")
+    print(f"{'Seed':>6s}  {'Target':>7s}  {'U-sim':>7s}  {'V-sim':>7s}  {'S rel-d':>10s}  "
+          f"{'mean':>8s}  {'std':>8s}  {'Frob ratio':>10s}")
+    print("-"*80)
+
+    for s in [0, 1, 42, 123, 9999]:
+        lat_pert, info = perturb_latent_controlled_orthogonal_u_block_only(latent.clone(), seed=s)
+        print(f"{s:6d}  {info['target_similarity']:7.4f}  {info['u_similarity']:7.4f}  "
+              f"{info['v_similarity']:7.4f}  "
+              f"{info['sigma_relative_change']:10.2e}  "
+              f"{info['perturbed_mean']:8.5f}  "
+              f"{info['perturbed_std']:8.5f}  "
+              f"{info['frobenius_ratio']:10.6f}")
+
+    X_pert = latent_to_svd_matrix(lat_pert)
+    U_pert, S_pert, Vh_pert = torch.linalg.svd(X_pert, full_matrices=False)
+
+    print(f"\n" + "-"*80)
+    print(f"Detailed verification (seed=9999):")
+    print(f"  Target similarity:           {info['target_similarity']:.4f}")
+    print(f"  Achieved U-similarity:       {info['u_similarity']:.4f}")
+    print(f"  Achieved V-similarity:       {info['v_similarity']:.4f}")
+    print(f"  U-V difference (should ≈0):  {abs(info['u_similarity'] - info['v_similarity']):.6f}")
+    print(f"  S_orig[:5] = {[round(v, 2) for v in S_orig[:5].tolist()]}")
+    print(f"  S_pert[:5] = {[round(v, 2) for v in S_pert[:5].tolist()]}")
+    print(f"  S diff (should be ~0):       {torch.norm(S_orig - S_pert).item():.2e}")
+
+    x_flat = X_pert.flatten().cpu().numpy()
+    print(f"\n  Gaussianity of perturbed matrix:")
+    print(f"    mean     = {np.mean(x_flat):.6f}   (expect ~0)")
+    print(f"    std      = {np.std(x_flat):.6f}    (expect ~1)")
+    skew = float(np.mean((x_flat - np.mean(x_flat))**3) / np.std(x_flat)**3)
+    kurt = float(np.mean((x_flat - np.mean(x_flat))**4) / np.std(x_flat)**4 - 3)
+    print(f"    skewness = {skew:.6f}    (expect ~0)")
+    print(f"    kurtosis = {kurt:.6f}    (expect ~0)")
+
+    try:
+        from scipy import stats as sp_stats
+        _, pval = sp_stats.kstest(x_flat, "norm")
+        print(f"    KS p-val = {pval:.4f}       (>0.01 = Gaussian)")
+    except ImportError:
+        pass
+
+    print(f"\n{'='*70}")
+    print("Summary:")
+    print("  - Sigma EXACTLY preserved (S diff ~0)")
+    print("  - U-similarity CONTROLLED: randomly sampled from [0.85, 0.95]")
+    print("  - V-similarity CONTROLLED: SAME target as U")
+    print("  - NO random P — rotation axes are deterministic canonical pairs")
+    print("  - Gaussianity maintained (mean~0, std~1)")
+    print("=" * 70)
+
+
+# ============================================================================ #
+# CLI
+# ============================================================================ #
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Block-Only Orthogonal U+V Perturbation — NO Random P, sigma unchanged"
+    )
+
+    parser.add_argument("--mode", type=str, default="demo",
+                        choices=["demo", "generate_dataset"],
+                        help="demo: verify | generate_dataset: produce NPZ")
+
+    parser.add_argument("--eval_csv", type=str, default=None)
+    parser.add_argument("--latent_dir", type=str, default=None)
+    parser.add_argument("--prompts_csv", type=str, default=None)
+    parser.add_argument("--output_dir", type=str, default=None)
+
+    parser.add_argument("--num_perturbations", type=int, default=5)
+    parser.add_argument("--min_score", type=float, default=1.0)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--num_workers", type=int, default=8)
+
+    args = parser.parse_args()
+
+    if args.mode == "demo":
+        demo_block_only()
+
+    elif args.mode == "generate_dataset":
+        missing = []
+        if args.eval_csv is None:
+            missing.append("--eval_csv")
+        if args.latent_dir is None:
+            missing.append("--latent_dir")
+        if args.output_dir is None:
+            missing.append("--output_dir")
+        if missing:
+            print(f"Error: {', '.join(missing)} required for generate_dataset mode")
+            return
+
+        generate_npnet_dataset_block_only(
+            eval_csv=args.eval_csv,
+            latents_dir=args.latent_dir,
+            prompts_csv=args.prompts_csv or "",
+            output_dir=args.output_dir,
+            num_perturbations=args.num_perturbations,
+            min_score=args.min_score,
+            seed=args.seed,
+            num_workers=args.num_workers,
+        )
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,61 @@
+# ============================================================================ #
+# Reliable Image Generation — Top-3 Per-Relation Seeds
+# ============================================================================ #
+# For each of 640 test prompts, extract the spatial relation from the prompt,
+# pick 1 random seed from the top-3 performing seeds for that relation
+# (from reliable_seeds.json), create x_T, and generate the image.
+# ============================================================================ #
+
+method_name: reliable_seeds_test
+experiment_name: "reliable_seeds_top3_test"
+
+# ---------------------------------------------------------------------------- #
+# Data
+# ---------------------------------------------------------------------------- #
+data:
+    # Path to the official 640 spatial test prompts
+    csv_file: /mntdatalora/src/Spatial-Aware-Noise/data/spatial/spatial_prompts_test_official.csv
+
+    # Prompt range (0-indexed, inclusive start, exclusive end, -1 = all)
+    prompt_start: 0
+    prompt_end: -1          # process all 640 prompts
+
+    # Negative prompt applied to every generation
+    negative_prompt: "blurry, low quality, deformed, disfigured, poorly drawn, ugly, watermark, mosaic"
+
+# ---------------------------------------------------------------------------- #
+# Seeds — Reliable seed selection
+# ---------------------------------------------------------------------------- #
+seeds:
+    # Path to the reliable seeds JSON with per-relation rankings
+    reliable_seeds_json: /mntdatalora/src/Spatial-Aware-Noise/data/spatial/reliable_seeds.json
+
+    # Pick 1 seed at random from the top-K seeds for each relation
+    top_k: 3
+
+# ---------------------------------------------------------------------------- #
+# Pipeline
+# ---------------------------------------------------------------------------- #
+pipeline:
+    pipeline_name: sdxl
+    model_id: stabilityai/stable-diffusion-xl-base-1.0
+    torch_dtype: float16
+    scheduler_name: EulerDiscrete
+    num_inference_steps: 50
+    guidance_method: "CFG"
+    guidance_params:
+        guidance_scale: 7.5
+    height: 256
+    width: 256
+
+# ---------------------------------------------------------------------------- #
+# Checkpoints / Storage
+# ---------------------------------------------------------------------------- #
+checkpoints:
+    cache_dir: /mntdatalora/src/Spatial-Aware-Noise/cache_weights
+    output_dir: /mntdatalora/src/Spatial-Aware-Noise/outputs/reliable_seeds_top3_test
+    logs_dir: /mntdatalora/src/Spatial-Aware-Noise/logs
+
+    flag_save_images: true
+    flag_save_latents: true
+    skip_existing: true

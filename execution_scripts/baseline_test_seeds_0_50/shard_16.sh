@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# ============================================================================ #
+# Shard 16  ---  prompts [256, 272)  (16 prompts)
+# baseline_test_seeds_0_50: 1 random seed from [0, 50]
+# ============================================================================ #
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../../" && pwd)"
+
+# ---------------------------------------------------------------------------- #
+# Install dependencies
+# ---------------------------------------------------------------------------- #
+echo "[shard 16] Installing dependencies ..."
+apt-get update -qq
+pip install -q -r "${REPO_ROOT}/requirements.txt"
+
+CONFIG="${REPO_ROOT}/configs/pipelines/sdxl/baseline_test_seeds_0_50.yml"
+PYTHON_SCRIPT="${REPO_ROOT}/scripts/generate_spatial_seeds.py"
+
+PROMPT_START=256
+PROMPT_END=272
+
+# ---------------------------------------------------------------------------- #
+# Logging
+# ---------------------------------------------------------------------------- #
+LOG_DIR="${REPO_ROOT}/logs/baseline_test_seeds_0_50/baseline_test_seeds_0_50"
+mkdir -p "${LOG_DIR}"
+TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
+SHELL_LOG="${LOG_DIR}/shard_16_${TIMESTAMP}.log"
+
+echo "================================================================"
+echo "  Shard 16  ---  baseline_test_seeds_0_50"
+echo "  Prompts  : [${PROMPT_START}, ${PROMPT_END})"
+echo "  Seeds    : 1 random seed from [0, 50]"
+echo "  Shell log: ${SHELL_LOG}"
+echo "  Started  : $(date)"
+echo "================================================================"
+
+cd "${REPO_ROOT}"
+
+python "${PYTHON_SCRIPT}" \
+    --config "${CONFIG}" \
+    --prompt_start "${PROMPT_START}" \
+    --prompt_end   "${PROMPT_END}" \
+    2>&1 | tee -a "${SHELL_LOG}"
+
+EXIT_CODE=${PIPESTATUS[0]}
+
+echo "================================================================"
+echo "  Shard 16 finished at $(date) with exit code ${EXIT_CODE}"
+echo "================================================================"
+
+exit ${EXIT_CODE}

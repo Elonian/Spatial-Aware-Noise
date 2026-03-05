@@ -1,0 +1,142 @@
+{
+  "sim0.99_det": {
+    "method": "deterministic",
+    "target_sim": 0.99,
+    "actual_sim": 0.9900001883506775,
+    "sigma_change": 1.9851751580583646e-07,
+    "perturbed_std": 0.9922530651092529
+  },
+  "sim0.99_randP1": {
+    "method": "randomized_P1(seed=100)",
+    "target_sim": 0.99,
+    "actual_sim": 0.9900001287460327,
+    "sigma_change": 2.6982483158912223e-07,
+    "perturbed_std": 0.992246150970459
+  },
+  "sim0.99_randP2": {
+    "method": "randomized_P2(seed=200)",
+    "target_sim": 0.99,
+    "actual_sim": 0.9900001287460327,
+    "sigma_change": 2.6889638030431287e-07,
+    "perturbed_std": 0.9922617077827454
+  },
+  "sim0.99_randP3": {
+    "method": "randomized_P3(seed=300)",
+    "target_sim": 0.99,
+    "actual_sim": 0.9900001287460327,
+    "sigma_change": 2.1316078858460513e-07,
+    "perturbed_std": 0.9922516345977783
+  },
+  "sim0.99_randP4": {
+    "method": "randomized_P4(seed=400)",
+    "target_sim": 0.99,
+    "actual_sim": 0.9900000691413879,
+    "sigma_change": 2.1748167895725677e-07,
+    "perturbed_std": 0.9922634363174438
+  },
+  "sim0.95_det": {
+    "method": "deterministic",
+    "target_sim": 0.95,
+    "actual_sim": 0.9500000476837158,
+    "sigma_change": 2.469979169579633e-07,
+    "perturbed_std": 0.992256760597229
+  },
+  "sim0.95_randP1": {
+    "method": "randomized_P1(seed=100)",
+    "target_sim": 0.95,
+    "actual_sim": 0.9500000476837158,
+    "sigma_change": 3.0134187723919327e-07,
+    "perturbed_std": 0.9922441244125366
+  },
+  "sim0.95_randP2": {
+    "method": "randomized_P2(seed=200)",
+    "target_sim": 0.95,
+    "actual_sim": 0.9500000476837158,
+    "sigma_change": 2.3142430242160203e-07,
+    "perturbed_std": 0.9922599792480469
+  },
+  "sim0.95_randP3": {
+    "method": "randomized_P3(seed=300)",
+    "target_sim": 0.95,
+    "actual_sim": 0.9499998092651367,
+    "sigma_change": 2.1897959220274032e-07,
+    "perturbed_std": 0.9922490119934082
+  },
+  "sim0.95_randP4": {
+    "method": "randomized_P4(seed=400)",
+    "target_sim": 0.95,
+    "actual_sim": 0.9499998688697815,
+    "sigma_change": 2.059099375113677e-07,
+    "perturbed_std": 0.9922626614570618
+  },
+  "sim0.85_det": {
+    "method": "deterministic",
+    "target_sim": 0.85,
+    "actual_sim": 0.8500003814697266,
+    "sigma_change": 2.3036443463482731e-07,
+    "perturbed_std": 0.9922608137130737
+  },
+  "sim0.85_randP1": {
+    "method": "randomized_P1(seed=100)",
+    "target_sim": 0.85,
+    "actual_sim": 0.8500000238418579,
+    "sigma_change": 2.0216084354684237e-07,
+    "perturbed_std": 0.9922432899475098
+  },
+  "sim0.85_randP2": {
+    "method": "randomized_P2(seed=200)",
+    "target_sim": 0.85,
+    "actual_sim": 0.8499998450279236,
+    "sigma_change": 2.2607861826101105e-07,
+    "perturbed_std": 0.9922573566436768
+  },
+  "sim0.85_randP3": {
+    "method": "randomized_P3(seed=300)",
+    "target_sim": 0.85,
+    "actual_sim": 0.8500003218650818,
+    "sigma_change": 2.236105201118508e-07,
+    "perturbed_std": 0.992246687412262
+  },
+  "sim0.85_randP4": {
+    "method": "randomized_P4(seed=400)",
+    "target_sim": 0.85,
+    "actual_sim": 0.8499995470046997,
+    "sigma_change": 2.3756402811646342e-07,
+    "perturbed_std": 0.9922603964805603
+  },
+  "sim0.80_det": {
+    "method": "deterministic",
+    "target_sim": 0.8,
+    "actual_sim": 0.800000011920929,
+    "sigma_change": 2.0381482104929154e-07,
+    "perturbed_std": 0.9922620058059692
+  },
+  "sim0.80_randP1": {
+    "method": "randomized_P1(seed=100)",
+    "target_sim": 0.8,
+    "actual_sim": 0.8000001907348633,
+    "sigma_change": 2.559774335303532e-07,
+    "perturbed_std": 0.9922435879707336
+  },
+  "sim0.80_randP2": {
+    "method": "randomized_P2(seed=200)",
+    "target_sim": 0.8,
+    "actual_sim": 0.7999997735023499,
+    "sigma_change": 2.221499580256006e-07,
+    "perturbed_std": 0.9922564625740051
+  },
+  "sim0.80_randP3": {
+    "method": "randomized_P3(seed=300)",
+    "target_sim": 0.8,
+    "actual_sim": 0.799999475479126,
+    "sigma_change": 2.3208043969503717e-07,
+    "perturbed_std": 0.9922463297843933
+  },
+  "sim0.80_randP4": {
+    "method": "randomized_P4(seed=400)",
+    "target_sim": 0.8,
+    "actual_sim": 0.7999997735023499,
+    "sigma_change": 2.3758688565102497e-07,
+    "perturbed_std": 0.9922592639923096
+  }
+}

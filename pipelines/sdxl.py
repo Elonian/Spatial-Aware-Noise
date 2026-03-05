@@ -175,6 +175,7 @@ class CustomStableDiffusionXLPipeline(StableDiffusionXLPipeline):
 			Union[Callable[[int, int, Dict], None], PipelineCallback, MultiPipelineCallbacks]
 		] = None,
 		callback_on_step_end_tensor_inputs: List[str] = ["latents"],
+		return_intermediates: bool = True,
 		**kwargs,
 	):
 		r"""
@@ -463,18 +464,16 @@ class CustomStableDiffusionXLPipeline(StableDiffusionXLPipeline):
 		# ----------------------------------------------------------------------------------------------------
 
 		# 9.5. Store intermediate latents
-		intermediate_latents = {}
+		intermediate_latents = {} if return_intermediates else None
 
 		# 9.75. Common Settings for the Denoising Loop
 		added_cond_kwargs = {"text_embeds": add_text_embeds, "time_ids": add_time_ids}
 		if ip_adapter_image is not None or ip_adapter_image_embeds is not None:
 			added_cond_kwargs["image_embeds"] = image_embeds
 
-		# 9.9. Assertions
-		if guidance_method == "NoGuidance":
-			assert self.do_classifier_free_guidance == False, "No Guidance cannot be used with True Classifier-Free Guidance. Please set guidance_scale from kwargs to 1.0 or less."
-		else:
-			assert self.do_classifier_free_guidance == True, f"{guidance_method} requires Classifier-Free Guidance. Please set guidance_scale from kwargs to greater than 1.0."
+		# 9.9. Auto-adjust guidance_method based on guidance_scale
+		if guidance_scale <= 1.0 and guidance_method != "NoGuidance":
+			guidance_method = "NoGuidance"
 
 		# ----------------------------------------------------------------------------------------------------
 
@@ -508,7 +507,8 @@ class CustomStableDiffusionXLPipeline(StableDiffusionXLPipeline):
 					raise ValueError(f"Guidance method {guidance_method} not recognized. Available: 'NoGuidance', 'CFG'")
 
 				# Store intermediate latents
-				intermediate_latents[t.item()] = latents
+				if return_intermediates:
+					intermediate_latents[t.item()] = latents
 
 				if callback_on_step_end is not None:
 					callback_kwargs = {}
@@ -571,7 +571,7 @@ class CustomStableDiffusionXLPipeline(StableDiffusionXLPipeline):
 
 		# 11.5. Scale and decode the intermediate latents with vae
 		intermediate_images = {}
-		if not output_type == "latent":
+		if return_intermediates and intermediate_latents and not output_type == "latent":
 			# make sure the VAE is in float32 mode, as it overflows in float16
 			needs_upcasting = self.vae.dtype == torch.float16 and self.vae.config.force_upcast
 
@@ -610,7 +610,7 @@ class CustomStableDiffusionXLPipeline(StableDiffusionXLPipeline):
 		# ----------------------------------------------------------------------------------------------------
 
 		# 12.5. Post-process the intermediate images
-		if not output_type == "latent":
+		if return_intermediates and intermediate_images and not output_type == "latent":
 			for step, clean_image in intermediate_images.items():
 				# apply watermark if available
 				if self.watermark is not None:
